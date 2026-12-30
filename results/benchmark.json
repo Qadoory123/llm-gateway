@@ -1,0 +1,21 @@
+{
+  "measured_at": "2026-12-30T14:36:03.339690+00:00",
+  "python": "3.12.3",
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "iterations": 300,
+  "warmup_iterations": 20,
+  "workload": "POST /v1/chat/completions, simulator provider, short prompt",
+  "direct_simulator": {
+    "p50_ms": 0.001,
+    "p95_ms": 0.002,
+    "p99_ms": 0.005,
+    "mean_ms": 0.001
+  },
+  "via_gateway_asgi": {
+    "p50_ms": 0.864,
+    "p95_ms": 1.069,
+    "p99_ms": 1.507,
+    "mean_ms": 0.945
+  },
+  "note": "In-process ASGI transport, no network. Overhead is the difference between the two rows."
+}
