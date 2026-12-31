@@ -1,16 +1,7 @@
 import json
-import os
-
-os.environ["GATEWAY_ALLOW_FAULT_INJECTION"] = "1"
-
-from fastapi.testclient import TestClient
-
-from app.main import app
-
-client = TestClient(app)
 
 
-def stream_events(body, headers=None):
+def stream_events(client, body, headers=None):
     with client.stream("POST", "/v1/chat/completions", json=body,
                        headers=headers or {}) as resp:
         assert resp.status_code == 200
@@ -24,8 +15,8 @@ def stream_events(body, headers=None):
     return events
 
 
-def test_streaming_chat_sse_framing_and_usage():
-    events = stream_events({
+def test_streaming_chat_sse_framing_and_usage(client):
+    events = stream_events(client, {
         "model": "sim-fast", "stream": True,
         "stream_options": {"include_usage": True},
         "messages": [{"role": "user", "content": "stream this please"}]})
@@ -38,13 +29,13 @@ def test_streaming_chat_sse_framing_and_usage():
     assert all(c["object"] == "chat.completion.chunk" for c in chunks)
 
 
-def test_streaming_tool_call_arguments_accumulate():
+def test_streaming_tool_call_arguments_accumulate(client):
     tools = [{"type": "function", "function": {
         "name": "get_weather",
         "parameters": {"type": "object",
                        "properties": {"city": {"type": "string"}},
                        "required": ["city"]}}}]
-    events = stream_events({
+    events = stream_events(client, {
         "model": "sim-fast", "stream": True, "tools": tools,
         "messages": [{"role": "user",
                       "content": 'call get_weather {"city": "Dubai"}'}]})
@@ -59,8 +50,8 @@ def test_streaming_tool_call_arguments_accumulate():
     assert events[-2]["choices"][0]["finish_reason"] == "tool_calls"
 
 
-def test_mid_stream_abort_is_one_in_band_error_and_no_done():
-    events = stream_events({
+def test_mid_stream_abort_is_one_in_band_error_and_no_done(client):
+    events = stream_events(client, {
         "model": "sim-fast", "stream": True,
         "messages": [{"role": "user", "content": "one two three four five"}]},
         headers={"x-simulator-fault": "abort_after_2"})

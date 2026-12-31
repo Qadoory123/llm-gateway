@@ -1,7 +1,7 @@
-"""The official OpenAI Python SDK against the gateway, simulator-backed.
+"""The official OpenAI Python SDK against the gateway.
 
-This is the compatibility contract: if the SDK cannot parse a response,
-the gateway is wrong, whatever the raw JSON looks like.
+If the SDK cannot parse a response, the gateway is wrong, whatever the
+raw JSON looks like.
 """
 import asyncio
 import json
@@ -12,16 +12,13 @@ from openai import AsyncOpenAI
 from app.main import app
 
 
-def make_client() -> AsyncOpenAI:
-    transport = httpx.ASGITransport(app=app)
-    return AsyncOpenAI(api_key="not-needed-for-simulator",
-                       base_url="http://gateway.test/v1",
-                       http_client=httpx.AsyncClient(transport=transport))
-
-
 def test_sdk_chat_stream_tools_structured_and_embeddings():
     async def run():
-        client = make_client()
+        transport = httpx.ASGITransport(app=app)
+        client = AsyncOpenAI(
+            api_key="not-needed-for-simulator",
+            base_url="http://gateway.test/v1",
+            http_client=httpx.AsyncClient(transport=transport))
 
         models = await client.models.list()
         assert "sim-fast" in {m.id for m in models.data}
