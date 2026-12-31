@@ -1,4 +1,4 @@
-"""OpenAI-shaped error envelope with a fixed taxonomy."""
+"""OpenAI-shaped errors. Every failure uses the same envelope."""
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -12,6 +12,7 @@ class GatewayError(Exception):
         self.type = type_
         self.code = code
         self.param = param
+        self.retry_after: int | None = None
 
 
 def invalid(message: str, code: str = "invalid_request", param: str | None = None):
@@ -25,5 +26,8 @@ def error_body(err: GatewayError, request_id: str) -> dict:
 
 async def gateway_error_handler(request: Request, exc: GatewayError) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
+    headers = {"x-request-id": request_id}
+    if exc.retry_after:
+        headers["retry-after"] = str(exc.retry_after)
     return JSONResponse(status_code=exc.status, content=error_body(exc, request_id),
-                        headers={"x-request-id": request_id})
+                        headers=headers)

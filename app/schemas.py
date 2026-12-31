@@ -1,5 +1,5 @@
-"""Request schemas. Unknown fields are rejected, never silently ignored,
-because providers differ exactly on the fields a gateway might drop."""
+"""Request schemas. Unknown fields are rejected, not ignored, because
+providers differ exactly on the fields a gateway might quietly drop."""
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -76,3 +76,22 @@ class EmbeddingRequest(Strict):
     dimensions: int | None = Field(default=None, gt=0, le=384)
     encoding_format: Literal["float", "base64"] = "float"
     user: str | None = None
+
+
+class TenantCreate(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    budget_microunits: int | None = Field(default=None, ge=0)
+
+
+class BudgetUpdate(Strict):
+    budget_microunits: int | None = Field(default=None, ge=0)
+
+
+class KeyCreate(Strict):
+    name: str = Field(default="", max_length=120)
+    scopes: list[Literal["chat", "embeddings", "usage"]] | None = None
+    models: list[str] | None = None
+    budget_microunits: int | None = Field(default=None, ge=0)
+    rpm_limit: int | None = Field(default=None, gt=0)
+    tpm_limit: int | None = Field(default=None, gt=0)
+    expires_at: str | None = None

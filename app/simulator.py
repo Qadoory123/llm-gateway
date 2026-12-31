@@ -1,20 +1,16 @@
 """Deterministic simulator provider.
 
-It needs no key and spends no quota, so CI, load tests and the public demo
-default all run against it. The same request and seed always produce the
-same reply, which makes it usable as a contract-test fixture. It is not a
-language model and its output is labelled as simulator output everywhere.
+No key, no quota, same reply every time for the same request. CI and
+the public demo run against this by default. It is not a language
+model and the replies say so.
 
-Behaviour rules, kept deliberately small and predictable:
-- Plain chat echoes the last user message back in a fixed template.
-- With tools, a forced tool_choice, or a last user message of the form
-  "call <tool_name> {json}", returns one tool call with schema-shaped
-  arguments. Once a tool result message is present, it answers with text.
-- response_format json_object and json_schema return JSON built from the
-  schema, so structured-output clients can be tested end to end.
-- Embeddings are hash-derived unit vectors: identical text, identical
-  vector; similar text is not meaningfully closer. They exist to exercise
-  the API shape, not for retrieval quality.
+Rules, kept small on purpose. Plain chat echoes the last user message
+in a fixed template. A forced tool choice, or a last user message like
+"call <tool_name> {json}", returns one tool call with arguments shaped
+from the tool schema. Once a tool result is in the messages it answers
+with text. JSON response formats return JSON built from the schema.
+Embeddings are hash-derived unit vectors, so identical text gives an
+identical vector and similar text is not meaningfully closer.
 """
 import hashlib
 import json
@@ -28,16 +24,12 @@ TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 
 
 def count_tokens(text: str) -> int:
-    """Rough local estimate. Provider usage settles real traffic later;
-    this only sizes the simulator and pre-dispatch checks."""
+    """Rough local estimate, used for sizing and shadow pricing only."""
     return max(1, len(TOKEN_RE.findall(text)))
 
 
 def prompt_tokens(req: ChatRequest) -> int:
-    total = 0
-    for msg in req.messages:
-        total += count_tokens(msg.content or "") + 4
-    return total
+    return sum(count_tokens(msg.content or "") + 4 for msg in req.messages)
 
 
 def _schema_value(schema: dict, name: str = "value"):
@@ -66,9 +58,7 @@ def _schema_value(schema: dict, name: str = "value"):
 
 
 def _forced_tool(req: ChatRequest) -> tuple[str, dict] | None:
-    if not req.tools:
-        return None
-    if any(m.role == "tool" for m in req.messages):
+    if not req.tools or any(m.role == "tool" for m in req.messages):
         return None
     names = [t.function.name for t in req.tools]
     choice = req.tool_choice
@@ -93,7 +83,7 @@ def _forced_tool(req: ChatRequest) -> tuple[str, dict] | None:
 
 
 def complete(req: ChatRequest) -> dict:
-    """Return {content, tool_calls, finish_reason} deterministically."""
+    """Return {content, tool_calls, finish_reason}."""
     forced = _forced_tool(req)
     if forced:
         name, supplied = forced
@@ -112,7 +102,6 @@ def complete(req: ChatRequest) -> dict:
                         if m.role == "tool"), None)
     last_user = next((m.content or "" for m in reversed(req.messages)
                       if m.role == "user"), "")
-
     fmt = req.response_format
     if fmt and fmt.type == "json_schema" and fmt.json_schema:
         content = json.dumps(_schema_value(fmt.json_schema.schema_), sort_keys=True)
@@ -142,7 +131,7 @@ EMBED_DIM = 384
 
 def embed(text: str, dimensions: int | None = None) -> list[float]:
     dim = dimensions or EMBED_DIM
-    values: list[float] = []
+    values: list[int] = []
     counter = 0
     while len(values) < EMBED_DIM:
         digest = hashlib.sha256(f"{counter}:{text}".encode()).digest()

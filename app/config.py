@@ -1,9 +1,10 @@
-"""Model aliases, equivalence classes and the capability matrix.
+"""Model aliases and what each route can do.
 
-An alias is the name clients send. It maps to an ordered list of provider
-and model pairs inside one equivalence class. Failover (added with the real
-provider adapters) may only move inside the class, so a request that needs
-tools or a strict schema can never land on a model that lacks them.
+Clients send an alias. The alias maps to an ordered list of provider
+and model pairs inside one equivalence class, meaning every route in
+the class supports the same features. That matters once failover
+exists: a request that needs tools must never land on a model without
+them.
 """
 from dataclasses import dataclass
 
@@ -51,22 +52,10 @@ SIM_CAPS = Capabilities(
 )
 
 ALIASES: dict[str, Alias] = {
-    "sim-fast": Alias(
-        name="sim-fast",
-        equivalence_class="simulator-chat",
-        class_version=1,
-        routes=(Route("simulator", "simulator-1", SIM_CAPS),),
-    ),
-    "demo-fast": Alias(
-        name="demo-fast",
-        equivalence_class="simulator-chat",
-        class_version=1,
-        routes=(Route("simulator", "simulator-1", SIM_CAPS),),
-    ),
-    "sim-embed": Alias(
-        name="sim-embed",
-        equivalence_class="simulator-embeddings",
-        class_version=1,
-        routes=(Route("simulator", "simulator-embed-1", SIM_CAPS),),
-    ),
+    "sim-fast": Alias("sim-fast", "simulator-chat", 1,
+                      (Route("simulator", "simulator-1", SIM_CAPS),)),
+    "demo-fast": Alias("demo-fast", "simulator-chat", 1,
+                       (Route("simulator", "simulator-1", SIM_CAPS),)),
+    "sim-embed": Alias("sim-embed", "simulator-embeddings", 1,
+                       (Route("simulator", "simulator-embed-1", SIM_CAPS),)),
 }
