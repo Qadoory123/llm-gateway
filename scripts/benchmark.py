@@ -1,9 +1,8 @@
-"""Gateway overhead baseline against the simulator.
+"""Gateway overhead against the simulator.
 
-Measures, in one process, the direct simulator call and the full HTTP
-path through the ASGI app (routing, validation, serialisation). The
-difference is the gateway overhead a real provider call would add on top
-of provider latency. Raw numbers land in results/benchmark.json.
+Direct simulator call versus the full HTTP path through the ASGI app,
+in one process. The difference is what the gateway adds on top of
+provider latency. Raw numbers land in results/benchmark.json.
 
 Run: python scripts/benchmark.py
 """
@@ -11,11 +10,14 @@ import asyncio
 import json
 import platform
 import statistics
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import simulator
 from app.main import app
@@ -58,7 +60,7 @@ async def main() -> None:
             via_gateway.append((time.perf_counter() - start) * 1000)
 
     result = {
-        "measured_at": datetime.now(UTC).isoformat(),
+        "measured": datetime.now(UTC).strftime("%B %Y"),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "iterations": ITERATIONS,
