@@ -1,8 +1,9 @@
 FROM python:3.12-slim
 
 WORKDIR /srv
-COPY pyproject.toml ./
+COPY pyproject.toml alembic.ini ./
 COPY app ./app
+COPY migrations ./migrations
 RUN pip install --no-cache-dir . && useradd --create-home gateway
 USER gateway
 EXPOSE 8000

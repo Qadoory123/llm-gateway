@@ -4,7 +4,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
+      GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-off}
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:-local-admin-token}
+      GATEWAY_KEY_PEPPER: ${GATEWAY_KEY_PEPPER:-local-dev-pepper}
+      DATABASE_URL: postgresql+psycopg://gateway:gateway@postgres:5432/gateway
       REDIS_URL: redis://redis:6379/0
     depends_on:
       postgres:
