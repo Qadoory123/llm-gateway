@@ -1,0 +1,20 @@
+{
+  "workload": "simulator provider, SQLite, local rate limiter",
+  "concurrent_duplicates": {
+    "concurrent_requests": 20,
+    "ok_responses": 20,
+    "distinct_completion_ids": 1,
+    "settled_requests": 1,
+    "outstanding_reserved_microunits": 0
+  },
+  "burst_rate_limit": {
+    "concurrent_requests": 40,
+    "rpm_limit": 10,
+    "accepted": 10,
+    "rate_limited": 30
+  },
+  "provider_fault": {
+    "spent_microunits_after_provider_error": 0,
+    "outstanding_reserved_microunits": 0
+  }
+}
