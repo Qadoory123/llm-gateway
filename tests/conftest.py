@@ -5,7 +5,7 @@ os.environ.setdefault("GATEWAY_ALLOW_FAULT_INJECTION", "1")
 import pytest
 from fastapi.testclient import TestClient
 
-from app import ratelimit
+from app import demo, providers, ratelimit, routing
 from app.db import reset_engine
 from app.main import app
 
@@ -19,11 +19,23 @@ def fresh_state(tmp_path, monkeypatch):
     monkeypatch.setenv("GATEWAY_KEY_PEPPER", "test-pepper")
     monkeypatch.setenv("GATEWAY_AUTH_MODE", "off")
     monkeypatch.delenv("REDIS_URL", raising=False)
+    for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY",
+                 "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
+                 "TURNSTILE_SECRET_KEY", "TURNSTILE_SECRET",
+                 "GATEWAY_DEMO_KILL_SWITCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GATEWAY_RETRY_BACKOFF_MS", "0")
     reset_engine()
     ratelimit.reset_local()
+    routing.reset_state()
+    demo.reset_state()
+    providers.set_transport_for_tests(None)
     yield
     reset_engine()
     ratelimit.reset_local()
+    routing.reset_state()
+    demo.reset_state()
+    providers.set_transport_for_tests(None)
 
 
 @pytest.fixture()
