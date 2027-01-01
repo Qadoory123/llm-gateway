@@ -1,0 +1,35 @@
+{
+  "measured": "January 2027",
+  "provider": "groq",
+  "model": "openai/gpt-oss-20b",
+  "method": "Three short non-streaming calls from the build machine, timed end to end including process start. Small sample, treat as a sanity check not a benchmark.",
+  "runs": [
+    {
+      "total_ms": 1135.6,
+      "served_model": "openai/gpt-oss-20b",
+      "prompt_tokens": 78,
+      "completion_tokens": 32,
+      "finish_reason": "stop"
+    },
+    {
+      "total_ms": 430.2,
+      "served_model": "openai/gpt-oss-20b",
+      "prompt_tokens": 78,
+      "completion_tokens": 32,
+      "finish_reason": "stop"
+    },
+    {
+      "total_ms": 751.7,
+      "served_model": "openai/gpt-oss-20b",
+      "prompt_tokens": 78,
+      "completion_tokens": 32,
+      "finish_reason": "stop"
+    }
+  ],
+  "median_total_ms": 751.7,
+  "not_measured": [
+    "workers_ai: no account or token yet",
+    "openrouter: no key yet",
+    "streaming time to first token for real providers"
+  ]
+}

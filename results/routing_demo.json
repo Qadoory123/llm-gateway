@@ -1,0 +1,40 @@
+{
+  "measured": "January 2027",
+  "workload": "fake providers in-process, SQLite, local limiter",
+  "failover": {
+    "first_route_status": 500,
+    "served_by": "groq",
+    "live_calls": 2
+  },
+  "quota_exhaustion": {
+    "served_by": "simulator",
+    "degraded_reason": "quota_exhausted",
+    "live_calls": 3
+  },
+  "abuse_against_daily_budget": {
+    "requests": 100,
+    "daily_cap_workers_ai": 5,
+    "live_calls_dispatched": 5,
+    "served_by_simulator": 95
+  },
+  "visitor_cap": {
+    "requests_from_one_visitor": 20,
+    "visitor_daily_cap": 3,
+    "live_calls_dispatched": 3
+  },
+  "mid_stream_abort": {
+    "in_band_error": true,
+    "failed_over_after_commit": false,
+    "live_calls": 1
+  },
+  "simulator_stream_ttft_ms": {
+    "iterations": 50,
+    "p50": 5.639,
+    "p95": 6.928,
+    "note": "In-process ASGI transport, no network. Real provider latency is not measured here."
+  },
+  "local_cold_start": {
+    "import_seconds": 0.726,
+    "note": "Local interpreter importing the app. A hosted free instance waking from sleep is slower and is not measured until the demo is deployed."
+  }
+}
