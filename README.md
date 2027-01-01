@@ -3,26 +3,27 @@
 An OpenAI-compatible LLM gateway in Python and FastAPI. I am building
 it to learn how the control side of a gateway works: who is allowed to
 call which model, how much they can spend, and what happens when
-requests race each other. Calling many providers is the easy part and
-comes later.
+requests race each other.
 
-Right now it serves a deterministic simulator provider. That sounds
-like a toy, but it means the whole API, including streaming, tool calls
-and structured output, can be tested in CI with no key and no quota.
-Real provider adapters are not built yet. Caching and guardrails are
-not built yet either, and nothing here claims otherwise.
+It serves a deterministic simulator by default, which needs no key and
+no quota, so the whole API can be tested in CI. On top of that there
+is a demo alias that can call real free providers inside a hard daily
+budget, and a visitor can bring their own provider key for one
+request. Caching and guardrails are not built yet, and nothing here
+claims otherwise.
 
 ## What works
 
 Chat completions at `POST /v1/chat/completions`, with streaming over
-SSE, tool calls and structured output. Embeddings at
-`POST /v1/embeddings`. `GET /v1/models` lists the aliases
-(`sim-fast`, `demo-fast`, `sim-embed`) with what each route supports.
-Aliases map to provider and model pairs inside an equivalence class in
-`app/config.py`, and every response says which provider and model
-actually answered, in the body and in headers. Unknown request fields
-are rejected with a 400. A request the model cannot do, like tools on
-a route without them, fails before any provider call.
+SSE, tool calls and structured output on the simulator route.
+Embeddings at `POST /v1/embeddings`. `GET /v1/models` lists the
+aliases (`sim-fast`, `demo-fast`, `sim-embed`), the routes behind each
+one, and what each route supports. Aliases map to provider and model
+pairs inside an equivalence class in `app/config.py`, and every
+response says which provider and model actually answered, in the body
+and in headers. Unknown request fields are rejected with a 400. A
+request the model cannot do, like tools on a route without them,
+fails before any provider call.
 
 The simulator is not a language model. It echoes the last user message
 in a fixed template, returns a tool call when one is forced or asked
@@ -35,19 +36,60 @@ The official OpenAI Python SDK is tested against the gateway in CI.
 [docs/compatibility.md](docs/compatibility.md) lists the supported
 surface and where it deliberately differs from OpenAI.
 
+## Real providers and the demo budget
+
+`demo-fast` tries Workers AI, then Groq, then OpenRouter free models,
+in that order so the scarcest quota is spent last. Only allowlisted
+model IDs can be dispatched. OpenRouter models must end in `:free`,
+and the gateway never sends a fallback list, so there is no path to a
+paid model. Failover stays inside the alias's equivalence class. A
+stream fails over only before the first event reaches the client.
+After that, a provider failure is one in-band error and the partial
+usage settles once.
+
+Live demo calls are capped in the database before dispatch: 300
+Workers AI calls a day, 20 Groq, 20 OpenRouter, 10 per visitor, 300
+output tokens at most. Failed attempts count, because the providers
+count them. When the budget is gone, or no provider is configured, or
+the kill switch is on, the simulator answers instead and the response
+says so in an `x-gateway-degraded` header. `GET /demo/status` shows
+today's counts and caps. The detail, including visitor keys, is in
+[docs/providers-and-demo.md](docs/providers-and-demo.md).
+
+A visitor key is used for one request and never stored or logged.
+The provider comes from a fixed list with fixed hosts. There is no
+base URL input.
+
+Measured with fake providers by `scripts/measure_routing.py`, so no
+quota was spent: a 500 from the first route failed over to Groq in 2
+live calls, quota exhaustion on every route degraded to the
+simulator, 100 requests against a daily cap of 5 dispatched exactly 5
+live calls, and 20 requests from one visitor against a cap of 3
+dispatched 3. `scripts/abuse_check.py` sends 500 requests rotating
+session ids and checks the caps hold and no paid model is reachable.
+Raw output is in `results/routing_demo.json`.
+
+Real provider latency is barely measured so far. Three short Groq
+calls with `openai/gpt-oss-20b` took a median of 752 ms end to end
+from my machine, process start included. That is a sanity check, not
+a benchmark. Workers AI and OpenRouter are not measured yet because I
+have no keys for them yet. Raw output is in
+`results/provider_latency.json`.
+
 ## Keys, budgets and rate limits
 
 Tenants get virtual API keys with scopes, a model allowlist, expiry,
 revocation and rotation. Only a hash of each key is stored. Requests
 reserve their worst-case cost before dispatch and settle actual usage
-after, in an append-only ledger. Budgets are checked against spend
-plus reservations still in flight. Idempotency keys replay the stored
-response instead of charging twice. Rate limits are token buckets per
-key, in Redis when configured and local otherwise.
+after, in an append-only ledger. Every provider attempt is recorded
+separately from the single client charge. Budgets are checked against
+spend plus reservations still in flight. Idempotency keys replay the
+stored response instead of charging twice. Rate limits are token
+buckets per key, in Redis when configured and local otherwise.
 
-Money is shadow money in integer microunits, priced for the simulator
-so the budget logic can be tested before real providers exist. The
-detail is in [docs/auth-and-ledger.md](docs/auth-and-ledger.md).
+Money is shadow money in integer microunits. Free providers are
+priced in shadow units too, so budgets still bite. The detail is in
+[docs/auth-and-ledger.md](docs/auth-and-ledger.md).
 
 Measured with `scripts/measure_limits.py` against the simulator:
 20 concurrent requests sharing one idempotency key produced 1 settled
@@ -92,6 +134,12 @@ curl localhost:8000/v1/chat/completions \
   -d '{"model": "sim-fast", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
+`demo-fast` answers from the simulator until provider keys are set in
+the environment. See `.env.example` for the variables and
+[docs/deployment.md](docs/deployment.md) for the free-tier deployment
+setup. The demo is not deployed yet. The Blueprint in `render.yaml`
+is ready, and the accounts it needs are listed in the deployment doc.
+
 The OpenAI Python SDK works by pointing `base_url` at
 `http://localhost:8000/v1`.
 
@@ -110,24 +158,30 @@ Then create a key under `/admin/tenants/{id}/keys`, use it as a bearer
 token on `/v1` calls, and check `GET /v1/usage`. Set
 `GATEWAY_AUTH_MODE=required` if anonymous calls should be refused.
 Change the admin token and pepper before deploying anywhere. The
-defaults in this repo are public.
+defaults in this repo are public, and live demo calls refuse to run
+with the default pepper.
 
 ## Tests
 
 ```bash
 pytest -q
 ruff check app tests scripts
+python scripts/abuse_check.py
 ```
 
 ## Limitations
 
-Simulator only, so reply quality, token counts and embedding
-similarity are fixtures. Token counts are a local approximation used
-for sizing and shadow pricing. The budget check is serialised inside
-one process; several processes on Postgres would need a tenant row
-lock as well. Auth defaults to off for the demo, so do not expose a
-deployment publicly without setting `GATEWAY_AUTH_MODE=required` and
-real secrets.
+The simulator's reply quality, token counts and embedding similarity
+are fixtures. Token counts for it are a local approximation used for
+sizing and shadow pricing. Real provider token counts come from the
+provider when it reports them, and are marked estimated when it does
+not. The budget check is serialised inside one process; several
+processes on Postgres would need a tenant row lock as well. The demo
+budget has the same shape, one process counting in the database.
+Auth defaults to off for the demo, so do not expose a deployment
+publicly without setting real secrets. Free provider limits change,
+and the demo caps are settings chosen to sit inside them, not a
+guarantee about any provider.
 
 ## Licence
 
