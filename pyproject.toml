@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.2.0"
-description = "OpenAI-compatible LLM gateway with a deterministic simulator provider"
+version = "0.3.0"
+description = "OpenAI-compatible LLM gateway with a simulator, free provider routing and demo budgets"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",
@@ -15,6 +15,7 @@ dependencies = [
     "alembic>=1.13,<2",
     "redis>=5,<6",
     "psycopg[binary]>=3.2,<4",
+    "httpx>=0.27,<1",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,37 @@
+# Render Blueprint for the public demo.
+#
+# Free web service only. It spins down after idle time and takes about
+# a minute to wake, which the README says out loud. The database and
+# Redis are expected to come from Neon and Upstash free tiers, pasted
+# in as environment variables when the Blueprint is applied, so this
+# file creates nothing that can bill. Provider keys are the same: the
+# service runs simulator-only until they are set.
+services:
+  - type: web
+    name: llm-gateway
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: GATEWAY_AUTH_MODE
+        value: "off"
+      - key: GATEWAY_TRUST_PROXY
+        value: "1"
+      - key: GATEWAY_ADMIN_TOKEN
+        generateValue: true
+      - key: GATEWAY_KEY_PEPPER
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false

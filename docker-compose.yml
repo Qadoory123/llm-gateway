@@ -9,6 +9,12 @@ services:
       GATEWAY_KEY_PEPPER: ${GATEWAY_KEY_PEPPER:-local-dev-pepper}
       DATABASE_URL: postgresql+psycopg://gateway:gateway@postgres:5432/gateway
       REDIS_URL: redis://redis:6379/0
+      # Optional provider keys. Empty means demo-fast uses the simulator.
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
