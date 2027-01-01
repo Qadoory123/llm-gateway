@@ -80,6 +80,9 @@ class GatewayRequest(Base):
     alias: Mapped[str] = mapped_column(String(80))
     served_provider: Mapped[str] = mapped_column(String(80), default="")
     served_model: Mapped[str] = mapped_column(String(120), default="")
+    # simulator, demo, byok or tenant. Who paid for the provider call,
+    # in quota terms. A visitor key itself is never stored anywhere.
+    billing_mode: Mapped[str] = mapped_column(String(20), default="tenant")
     status: Mapped[str] = mapped_column(String(20), default="in_progress")
     idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     body_hash: Mapped[str] = mapped_column(String(64), default="")
@@ -119,7 +122,43 @@ class ProviderAttempt(Base):
     model: Mapped[str] = mapped_column(String(120))
     outcome: Mapped[str] = mapped_column(String(20))  # ok, error, aborted
     detail: Mapped[str] = mapped_column(String(200), default="")
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ttft_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DemoUsage(Base):
+    """Owner-funded demo calls per UTC day and provider.
+
+    This row is the hard budget. It is incremented before dispatch, so
+    concurrent visitors cannot each spend the same remaining call, and
+    a failed attempt still counts because the provider counts it too.
+    """
+
+    __tablename__ = "demo_usage"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(80), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DemoVisitor(Base):
+    """Live demo calls per visitor per UTC day. Only a salted hash of
+    the address or session id is stored."""
+
+    __tablename__ = "demo_visitors"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class GatewaySetting(Base):
+    __tablename__ = "gateway_settings"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[str] = mapped_column(String(200), default="")
 
 
 _lock = threading.Lock()

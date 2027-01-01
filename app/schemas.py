@@ -95,3 +95,7 @@ class KeyCreate(Strict):
     rpm_limit: int | None = Field(default=None, gt=0)
     tpm_limit: int | None = Field(default=None, gt=0)
     expires_at: str | None = None
+
+
+class KillSwitchUpdate(Strict):
+    enabled: bool

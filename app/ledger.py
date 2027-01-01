@@ -84,11 +84,12 @@ def reconcile_stale() -> int:
                 row.status = "failed"
                 row.finished_at = utcnow()
                 row.idempotency_key = None
-                session.add(LedgerEntry(
-                    tenant_id=row.tenant_id, api_key_id=row.api_key_id,
-                    request_id=row.id, kind="release",
-                    amount_microunits=row.reserved_microunits,
-                    price_version=PRICE_VERSION))
+                if row.tenant_id:
+                    session.add(LedgerEntry(
+                        tenant_id=row.tenant_id, api_key_id=row.api_key_id,
+                        request_id=row.id, kind="release",
+                        amount_microunits=row.reserved_microunits,
+                        price_version=PRICE_VERSION))
                 released += 1
         if released:
             session.commit()
@@ -146,8 +147,13 @@ def find_replay(auth: AuthContext, idempotency_key: str,
 def reserve(auth: AuthContext, alias: str, served_provider: str,
             served_model: str, worst_case_microunits: int,
             idempotency_key: str | None, digest: str,
-            prompt_tokens: int) -> str:
-    """Check budgets and write the reservation. Returns the request id."""
+            prompt_tokens: int, billing_mode: str = "tenant") -> str:
+    """Check budgets and write the reservation. Returns the request id.
+
+    A visitor-key request reserves zero. The visitor pays the provider,
+    so the tenant budget must not be charged for it, but the request and
+    its attempts are still recorded.
+    """
     reconcile_stale()
     with _reserve_lock, get_session() as session:
         for budget, spent, outstanding, label in (
@@ -166,6 +172,7 @@ def reserve(auth: AuthContext, alias: str, served_provider: str,
             id=uuid.uuid4().hex, tenant_id=auth.tenant.id,
             api_key_id=auth.key.id, alias=alias,
             served_provider=served_provider, served_model=served_model,
+            billing_mode=billing_mode,
             status="in_progress", idempotency_key=idempotency_key,
             body_hash=digest, prompt_tokens=prompt_tokens,
             reserved_microunits=worst_case_microunits)
@@ -180,52 +187,102 @@ def reserve(auth: AuthContext, alias: str, served_provider: str,
         return request.id
 
 
+def start_anonymous(alias: str, billing_mode: str, digest: str,
+                    prompt_tokens: int) -> str:
+    """Record a request with no tenant, so demo and visitor-key calls
+    still leave an attempt trail. No ledger entry is written, because
+    no tenant budget is involved."""
+    with get_session() as session:
+        request = GatewayRequest(
+            id=uuid.uuid4().hex, tenant_id=None, api_key_id=None,
+            alias=alias, billing_mode=billing_mode, status="in_progress",
+            body_hash=digest, prompt_tokens=prompt_tokens,
+            reserved_microunits=0)
+        session.add(request)
+        session.commit()
+        return request.id
+
+
+def _add_attempts(session, request, attempts, fallback_outcome: str,
+                  fallback_detail: str = "") -> None:
+    if attempts:
+        for attempt in attempts:
+            data = attempt.as_dict() if hasattr(attempt, "as_dict") else attempt
+            session.add(ProviderAttempt(
+                request_id=request.id, provider=data["provider"],
+                model=data["model"], outcome=data["outcome"],
+                detail=(data.get("detail") or "")[:200],
+                status_code=data.get("status_code"),
+                latency_ms=data.get("latency_ms"),
+                ttft_ms=data.get("ttft_ms")))
+    elif request.served_provider:
+        session.add(ProviderAttempt(
+            request_id=request.id, provider=request.served_provider,
+            model=request.served_model, outcome=fallback_outcome,
+            detail=fallback_detail[:200]))
+
+
 def settle(request_id: str, completion_tokens: int, actual_microunits: int,
-           response: dict | None = None, outcome: str = "ok") -> None:
+           response: dict | None = None, outcome: str = "ok",
+           attempts=None, served_provider: str | None = None,
+           served_model: str | None = None,
+           prompt_tokens: int | None = None) -> None:
     with get_session() as session:
         request = session.get(GatewayRequest, request_id)
         if request is None or request.status != "in_progress":
             return  # settling twice is a no-op, never a second charge
+        if served_provider:
+            request.served_provider = served_provider
+        if served_model:
+            request.served_model = served_model
+        if prompt_tokens is not None:
+            request.prompt_tokens = prompt_tokens
         request.completion_tokens = completion_tokens
         request.settled_microunits = actual_microunits
         request.status = "settled"
         request.finished_at = utcnow()
         if response is not None and request.idempotency_key:
             request.response_json = json.dumps(response)
-        session.add(LedgerEntry(
-            tenant_id=request.tenant_id, api_key_id=request.api_key_id,
-            request_id=request.id, kind="settle",
-            amount_microunits=actual_microunits, price_version=PRICE_VERSION))
-        remainder = request.reserved_microunits - actual_microunits
-        if remainder > 0:
+        if request.tenant_id:
             session.add(LedgerEntry(
                 tenant_id=request.tenant_id, api_key_id=request.api_key_id,
-                request_id=request.id, kind="release",
-                amount_microunits=remainder, price_version=PRICE_VERSION))
-        session.add(ProviderAttempt(
-            request_id=request.id, provider=request.served_provider,
-            model=request.served_model, outcome=outcome))
+                request_id=request.id, kind="settle",
+                amount_microunits=actual_microunits,
+                price_version=PRICE_VERSION))
+            remainder = request.reserved_microunits - actual_microunits
+            if remainder > 0:
+                session.add(LedgerEntry(
+                    tenant_id=request.tenant_id,
+                    api_key_id=request.api_key_id,
+                    request_id=request.id, kind="release",
+                    amount_microunits=remainder, price_version=PRICE_VERSION))
+        _add_attempts(session, request, attempts, outcome)
         session.commit()
 
 
-def release(request_id: str, detail: str = "") -> None:
+def release(request_id: str, detail: str = "", attempts=None,
+            served_provider: str | None = None,
+            served_model: str | None = None) -> None:
     """Provider failed before producing usage. Nothing is charged."""
     with get_session() as session:
         request = session.get(GatewayRequest, request_id)
         if request is None or request.status != "in_progress":
             return
+        if served_provider:
+            request.served_provider = served_provider
+        if served_model:
+            request.served_model = served_model
         request.status = "failed"
         request.finished_at = utcnow()
         # Drop the idempotency claim so the client can retry the same key.
         request.idempotency_key = None
-        session.add(LedgerEntry(
-            tenant_id=request.tenant_id, api_key_id=request.api_key_id,
-            request_id=request.id, kind="release",
-            amount_microunits=request.reserved_microunits,
-            price_version=PRICE_VERSION))
-        session.add(ProviderAttempt(
-            request_id=request.id, provider=request.served_provider,
-            model=request.served_model, outcome="error", detail=detail[:200]))
+        if request.tenant_id:
+            session.add(LedgerEntry(
+                tenant_id=request.tenant_id, api_key_id=request.api_key_id,
+                request_id=request.id, kind="release",
+                amount_microunits=request.reserved_microunits,
+                price_version=PRICE_VERSION))
+        _add_attempts(session, request, attempts, "error", detail)
         session.commit()
 
 

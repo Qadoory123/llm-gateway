@@ -1,13 +1,15 @@
 """OpenAI-compatible gateway API.
 
-Chat, embeddings, models and health, served by the deterministic
-simulator for now. Virtual API keys, budgets, a usage ledger and rate
-limits sit in front of dispatch. Auth is optional for local simulator
-runs: with GATEWAY_AUTH_MODE=required every /v1 call needs a gateway
-key, and with the default off mode anonymous simulator calls still
-work but a presented gateway key is always checked and charged.
+Chat, embeddings, models and health. The deterministic simulator is
+the default and needs no key. The demo alias can call real free
+providers inside a hard daily budget, and a visitor can bring their
+own provider key for one request. Virtual API keys, budgets, a usage
+ledger and rate limits sit in front of dispatch. Auth is optional for
+local simulator runs: with GATEWAY_AUTH_MODE=required every /v1 call
+needs a gateway key, except a visitor-key call, and with the default
+off mode anonymous simulator calls still work but a presented gateway
+key is always checked and charged.
 """
-import asyncio
 import base64
 import json
 import logging
@@ -24,15 +26,22 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 
-from . import ledger, ratelimit, security, simulator
-from .config import ALIASES, Alias
+from . import demo, ledger, providers, ratelimit, routing, security, simulator
+from .config import ALIASES, SIMULATOR_ROUTE, Alias
 from .db import ApiKey, Tenant, get_session
 from .errors import GatewayError, error_body, gateway_error_handler, invalid
-from .schemas import BudgetUpdate, ChatRequest, EmbeddingRequest, KeyCreate, TenantCreate
+from .schemas import (
+    BudgetUpdate,
+    ChatRequest,
+    EmbeddingRequest,
+    KeyCreate,
+    KillSwitchUpdate,
+    TenantCreate,
+)
 
 logger = logging.getLogger("gateway")
 
-app = FastAPI(title="LLM Gateway", version="0.2.0")
+app = FastAPI(title="LLM Gateway", version="0.3.0")
 app.add_exception_handler(GatewayError, gateway_error_handler)
 
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -83,6 +92,12 @@ def check_capabilities(alias: Alias, req: ChatRequest) -> None:
         if fmt.json_schema.strict and not caps.strict_schema:
             raise invalid("strict schema is not supported by this model",
                           "capability_not_supported", "response_format")
+    if req.seed is not None and not caps.seed:
+        raise invalid("seed is not supported by this model",
+                      "capability_not_supported", "seed")
+    if req.stream and not caps.streaming:
+        raise invalid("streaming is not supported by this model",
+                      "capability_not_supported", "stream")
     if req.output_limit and req.output_limit > caps.max_output_tokens:
         raise invalid(f"max output tokens exceed the model limit of "
                       f"{caps.max_output_tokens}", "capability_not_supported",
@@ -106,8 +121,47 @@ def served_headers(alias: Alias) -> dict[str, str]:
             "x-gateway-served-model": route.model}
 
 
+def client_ip(request: Request) -> str:
+    # Forwarded headers are only trusted when the deployment says a
+    # proxy sets them. Otherwise any visitor could invent an address
+    # and walk around the per-visitor demo cap.
+    if os.environ.get("GATEWAY_TRUST_PROXY") == "1":
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+BYOK_PROVIDERS = ("workers_ai", "groq", "openrouter")
+
+
+def byok_from_headers(request: Request) -> tuple[str | None, str | None]:
+    """A visitor's own provider key, for this request only.
+
+    The provider is picked from a fixed list and maps to a fixed host
+    in app/providers.py. There is no base URL input. The key is never
+    stored, logged or put in the ledger, and it goes out of scope with
+    the request.
+    """
+    provider = request.headers.get("x-gateway-byok-provider")
+    key = request.headers.get("x-gateway-byok-key")
+    if provider is None and key is None:
+        return None, None
+    if not provider or not key:
+        raise invalid("visitor key needs both provider and key headers",
+                      param="x-gateway-byok-provider")
+    if provider not in BYOK_PROVIDERS:
+        raise invalid(f"visitor keys are not accepted for {provider}",
+                      "capability_not_supported", "x-gateway-byok-provider")
+    if len(key) < 8 or len(key) > 512 or any(c.isspace() for c in key):
+        raise invalid("visitor key looks malformed",
+                      param="x-gateway-byok-key")
+    return provider, key
+
+
 def authenticate(request: Request, scope: str,
-                 alias: str | None = None) -> security.AuthContext | None:
+                 alias: str | None = None,
+                 allow_anonymous: bool = False) -> security.AuthContext | None:
     header = request.headers.get("authorization", "")
     token = header[7:].strip() if header.lower().startswith("bearer ") else ""
     if token.startswith(security.KEY_PREFIX):
@@ -116,23 +170,31 @@ def authenticate(request: Request, scope: str,
         if alias:
             security.require_model(auth, alias)
         return auth
-    if os.environ.get("GATEWAY_AUTH_MODE") == "required":
+    if os.environ.get("GATEWAY_AUTH_MODE") == "required" \
+            and not allow_anonymous:
         raise GatewayError(401, "a gateway API key is required",
                            "authentication_error", "missing_api_key")
     return None
 
 
 def apply_rate_limits(request: Request, auth: security.AuthContext | None,
-                      estimated_tokens: int) -> None:
+                      estimated_tokens: int,
+                      billing_mode: str = "simulator") -> None:
     if auth is not None:
         rpm = auth.key.rpm_limit or int(os.environ.get("GATEWAY_DEFAULT_RPM", "60"))
         tpm = auth.key.tpm_limit or int(os.environ.get("GATEWAY_DEFAULT_TPM", "100000"))
         ratelimit.check_limits(f"key:{auth.key.id}", rpm, tpm, estimated_tokens)
-    else:
-        anon_rpm = int(os.environ.get("GATEWAY_ANON_RPM", "600"))
-        client_ip = request.client.host if request.client else "unknown"
-        ratelimit.check_limits(f"ip:{client_ip}", anon_rpm or None, None,
-                               estimated_tokens)
+    if auth is None or billing_mode in ("demo", "byok"):
+        # Live traffic also gets a per-address limit, even with a
+        # gateway key. It is the gateway's egress and quota at stake.
+        if billing_mode == "demo":
+            anon_rpm = int(os.environ.get("GATEWAY_DEMO_RPM", "10"))
+        elif billing_mode == "byok":
+            anon_rpm = int(os.environ.get("GATEWAY_BYOK_RPM", "20"))
+        else:
+            anon_rpm = int(os.environ.get("GATEWAY_ANON_RPM", "600"))
+        ratelimit.check_limits(f"ip:{client_ip(request)}:{billing_mode}",
+                               anon_rpm or None, None, estimated_tokens)
 
 
 @app.get("/healthz")
@@ -142,8 +204,33 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
-    return {"status": "ready", "providers": {"simulator": "up"},
+    return {"status": "ready",
+            "providers": {
+                name: ("configured" if providers.is_configured(name)
+                       else "not_configured")
+                for name in ("simulator", "workers_ai", "groq", "openrouter")},
+            "breakers": routing.breaker_states(),
             "auth_mode": os.environ.get("GATEWAY_AUTH_MODE", "off")}
+
+
+@app.get("/demo/status")
+def demo_status():
+    """What the public demo can spend today. Counts and caps only,
+    nothing about keys or visitors."""
+    return {
+        "kill_switch": demo.kill_switch_on(),
+        "turnstile_required": bool(demo.turnstile_secret()),
+        "max_output_tokens": demo.output_cap(),
+        "visitor_daily_cap": demo.visitor_daily_cap(),
+        "providers": {
+            name: {**usage,
+                   "configured": providers.is_configured(name),
+                   "last_quota_headers": routing.last_quota().get(name, {})}
+            for name, usage in demo.usage_today().items()},
+        "breakers": routing.breaker_states(),
+        "quota_reset_hint": routing.quota_reset_hint(),
+        "fallback": "simulator, labelled in the x-gateway-degraded header",
+    }
 
 
 @app.get("/v1/models")
@@ -152,7 +239,10 @@ def list_models(request: Request):
     return {"object": "list", "data": [
         {"id": name, "object": "model", "created": 0, "owned_by": "gateway",
          "equivalence_class": alias.equivalence_class,
-         "capabilities": vars(alias.primary.capabilities)}
+         "capabilities": vars(alias.primary.capabilities),
+         "routes": [{"provider": route.provider, "model": route.model,
+                     "configured": providers.is_configured(route.provider)}
+                    for route in alias.routes]}
         for name, alias in sorted(ALIASES.items())]}
 
 
@@ -162,7 +252,10 @@ def get_model(model_id: str, request: Request):
     alias = resolve_alias(model_id)
     return {"id": alias.name, "object": "model", "created": 0,
             "owned_by": "gateway", "equivalence_class": alias.equivalence_class,
-            "capabilities": vars(alias.primary.capabilities)}
+            "capabilities": vars(alias.primary.capabilities),
+            "routes": [{"provider": route.provider, "model": route.model,
+                        "configured": providers.is_configured(route.provider)}
+                       for route in alias.routes]}
 
 
 def usage_block(prompt: int, completion: int) -> dict:
@@ -174,7 +267,9 @@ def usage_block(prompt: int, completion: int) -> dict:
 def chat_completions(req: ChatRequest, request: Request):
     alias = resolve_alias(req.model)
     check_capabilities(alias, req)
-    auth = authenticate(request, "chat", alias.name)
+    byok_provider, byok_key = byok_from_headers(request)
+    auth = authenticate(request, "chat", alias.name,
+                        allow_anonymous=byok_provider is not None)
     idempotency_key = request.headers.get("idempotency-key")
     if idempotency_key and req.stream:
         raise invalid("Idempotency-Key is not supported for streaming requests",
@@ -187,134 +282,333 @@ def chat_completions(req: ChatRequest, request: Request):
         # replays the settled response instead of charging twice. The
         # database unique constraint covers other processes.
         with _idempotency_lock:
-            return _chat(req, request, alias, auth, idempotency_key)
-    return _chat(req, request, alias, auth, None)
+            return _chat(req, request, alias, auth, idempotency_key,
+                         byok_provider, byok_key)
+    return _chat(req, request, alias, auth, None, byok_provider, byok_key)
+
+
+def _gateway_error(error: providers.ProviderError) -> GatewayError:
+    type_ = {
+        "quota": "rate_limit_error",
+        "validation": "invalid_request_error",
+        "auth": "provider_error",
+        "transient": "provider_error",
+        "aborted": "provider_error",
+    }.get(error.kind, "provider_error")
+    code = {
+        "quota": "rate_limit_exceeded",
+        "validation": "provider_rejected_request",
+    }.get(error.kind, "provider_error")
+    mapped = GatewayError(error.status, error.message, type_, code)
+    mapped.retry_after = error.retry_after
+    return mapped
 
 
 def _chat(req: ChatRequest, request: Request, alias: Alias,
-          auth: security.AuthContext | None, idempotency_key: str | None):
+          auth: security.AuthContext | None, idempotency_key: str | None,
+          byok_provider: str | None, byok_key: str | None):
     prompt = simulator.prompt_tokens(req)
-    output_cap = req.output_limit or alias.primary.capabilities.max_output_tokens
     digest = ledger.body_hash(req.model_dump(mode="json", by_alias=True,
                                              exclude_none=True))
     if auth is not None and idempotency_key:
         replay = ledger.find_replay(auth, idempotency_key, digest)
         if replay is not None:
+            gateway = replay.get("gateway") or {}
             return JSONResponse(replay, headers={
-                **served_headers(alias), "x-idempotent-replay": "true"})
+                "x-gateway-provider": gateway.get("provider", ""),
+                "x-gateway-served-model": replay.get("model", ""),
+                "x-idempotent-replay": "true"})
 
-    apply_rate_limits(request, auth, prompt + output_cap)
+    # Decide who pays and which routes may be tried. The simulator is
+    # the default and the labelled fallback. Live demo calls need a
+    # configured provider, the kill switch off, a Turnstile pass when
+    # configured, and a concurrency slot, before budgets are even
+    # checked per attempt.
+    routes: tuple = alias.routes
+    billing_mode = "tenant" if auth is not None else "simulator"
+    degraded_reason: str | None = None
+    concurrency_held = False
+    visitor_hashes: list[str] = []
+    if byok_provider is not None:
+        routes = tuple(r for r in alias.routes
+                       if r.provider == byok_provider)
+        if not routes:
+            raise invalid(
+                f"{byok_provider} has no route for model {alias.name}",
+                "capability_not_supported", "x-gateway-byok-provider")
+        billing_mode = "byok"
+    elif alias.name == "demo-fast":
+        billing_mode = "demo"
+        if demo.kill_switch_on():
+            degraded_reason = "kill_switch"
+        elif not os.environ.get("DATABASE_URL") and \
+                os.environ.get("GATEWAY_ALLOW_EPHEMERAL_DEMO") != "1":
+            # The daily budget lives in the database. On a host with an
+            # ephemeral disk and no database configured, a restart
+            # would reset the budget and the cap would mean nothing.
+            degraded_reason = "no_persistent_budget_store"
+        elif os.environ.get("GATEWAY_KEY_PEPPER", "local-dev-pepper") \
+                == "local-dev-pepper" and \
+                os.environ.get("GATEWAY_ALLOW_EPHEMERAL_DEMO") != "1":
+            degraded_reason = "insecure_config"
+        elif not any(providers.is_configured(r.provider) for r in routes):
+            degraded_reason = "no_provider_configured"
+        elif not demo.verify_turnstile(
+                request.headers.get("x-turnstile-token"), client_ip(request)):
+            degraded_reason = "turnstile"
+        elif not demo.acquire_concurrency():
+            degraded_reason = "demo_busy"
+        else:
+            concurrency_held = True
+            visitor_hashes = [demo.hash_visitor(f"ip:{client_ip(request)}")]
+            session_id = request.headers.get("x-demo-session", "")
+            if session_id:
+                visitor_hashes.append(
+                    demo.hash_visitor(f"session:{session_id[:128]}"))
+        if degraded_reason:
+            routes = (SIMULATOR_ROUTE,)
+    elif auth is None:
+        billing_mode = "simulator"
 
-    request_id = None
+    output_cap = req.output_limit or alias.primary.capabilities.max_output_tokens
+    if billing_mode == "demo" and not degraded_reason:
+        output_cap = min(output_cap, demo.output_cap())
+    elif billing_mode in ("demo", "byok"):
+        output_cap = min(output_cap, 512)
+
+    apply_rate_limits(request, auth, prompt + output_cap, billing_mode)
+
     if auth is not None:
-        worst_case = ledger.price(alias.primary.model, prompt, output_cap)
-        request_id = ledger.reserve(auth, alias.name, alias.primary.provider,
-                                    alias.primary.model, worst_case,
-                                    idempotency_key, digest, prompt)
+        if billing_mode == "byok":
+            worst_case = 0
+        else:
+            worst_case = ledger.price(alias.primary.model, prompt, output_cap)
+        request_id = ledger.reserve(
+            auth, alias.name, routes[0].provider, routes[0].model,
+            worst_case, idempotency_key, digest, prompt,
+            billing_mode=billing_mode)
+    else:
+        request_id = ledger.start_anonymous(alias.name, billing_mode,
+                                            digest, prompt)
 
     fault = fault_injection(request)
-    if fault in ("rate_limit", "provider_error"):
-        if request_id:
-            ledger.release(request_id, detail=f"simulator fault {fault}")
-        if fault == "rate_limit":
-            raise GatewayError(429, "simulator rate limit", "rate_limit_error",
-                               "rate_limit_exceeded")
-        raise GatewayError(502, "simulator provider error", "provider_error",
-                           "provider_error")
+    visitor_counted = {"done": False}
 
-    result = simulator.complete(req)
-    completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
-    created = int(time.time())
-    completion_text = result["content"] or json.dumps(result["tool_calls"] or [])
-    completion = simulator.count_tokens(completion_text)
+    def before_attempt(route):
+        if billing_mode != "demo":
+            return None
+        if not providers.is_configured(route.provider):
+            return "provider not configured"
+        reason = demo.reserve_live_call(
+            route.provider, visitor_hashes,
+            count_visitor=not visitor_counted["done"])
+        if reason is None:
+            visitor_counted["done"] = True
+        return reason
+
+    def settle_amount(served_model: str, prompt_tokens: int,
+                      completion_tokens: int) -> int:
+        if auth is None or billing_mode == "byok":
+            return 0
+        return ledger.price(served_model, prompt_tokens, completion_tokens)
+
+    def response_headers(outcome: routing.Outcome) -> dict[str, str]:
+        headers = {
+            "x-gateway-provider": outcome.served_provider,
+            "x-gateway-served-model": outcome.served_model,
+            "x-gateway-billing-mode": billing_mode,
+            "x-gateway-attempts": str(len(outcome.attempts)),
+        }
+        if degraded_reason:
+            headers["x-gateway-degraded"] = degraded_reason
+        return headers
 
     if not req.stream:
-        message = {"role": "assistant", "content": result["content"]}
-        if result["tool_calls"]:
-            message["tool_calls"] = result["tool_calls"]
+        try:
+            try:
+                result, outcome = routing.complete(
+                    routes, req, output_cap, api_key=byok_key, fault=fault,
+                    before_attempt=before_attempt)
+            except routing.RoutingError as routing_error:
+                if billing_mode == "demo" and not degraded_reason and \
+                        routing_error.outcome.all_unavailable:
+                    # Budget gone or every route quota-blocked. Serve
+                    # the simulator and say so, never a paid model.
+                    degraded_reason = "quota_exhausted"
+                    result, sim_outcome = routing.complete(
+                        (SIMULATOR_ROUTE,), req, output_cap, fault=fault)
+                    outcome = routing_error.outcome
+                    outcome.attempts.extend(sim_outcome.attempts)
+                    outcome.served_provider = sim_outcome.served_provider
+                    outcome.served_model = sim_outcome.served_model
+                else:
+                    ledger.release(
+                        request_id, detail=routing_error.error.kind,
+                        attempts=routing_error.outcome.attempts)
+                    raise _gateway_error(routing_error.error) from None
+        finally:
+            if concurrency_held:
+                demo.release_concurrency()
+        completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
+        message = {"role": "assistant", "content": result.content}
+        if result.tool_calls:
+            message["tool_calls"] = result.tool_calls
         body = {"id": completion_id, "object": "chat.completion",
-                "created": created, "model": alias.primary.model,
+                "created": int(time.time()), "model": result.served_model,
                 "choices": [{"index": 0, "message": message,
-                             "finish_reason": result["finish_reason"]}],
-                "usage": usage_block(prompt, completion)}
-        if request_id:
-            actual = ledger.price(alias.primary.model, prompt, completion)
-            ledger.settle(request_id, completion, actual, response=body)
-        return JSONResponse(body, headers=served_headers(alias))
+                             "finish_reason": result.finish_reason}],
+                "usage": usage_block(result.prompt_tokens,
+                                     result.completion_tokens),
+                "gateway": {"provider": outcome.served_provider,
+                            "billing_mode": billing_mode,
+                            "degraded": degraded_reason,
+                            "usage_estimated": result.usage_estimated}}
+        ledger.settle(
+            request_id, result.completion_tokens,
+            settle_amount(result.served_model, result.prompt_tokens,
+                          result.completion_tokens),
+            response=body, attempts=outcome.attempts,
+            served_provider=outcome.served_provider,
+            served_model=result.served_model,
+            prompt_tokens=result.prompt_tokens)
+        return JSONResponse(body, headers=response_headers(outcome))
 
-    include_usage = bool(req.stream_options and req.stream_options.include_usage)
+    # Streaming. Pull the first event before sending headers, so
+    # failover can still happen and the served provider is known.
+    outcome = routing.Outcome()
+    stream_gen = routing.stream(
+        routes, req, output_cap, outcome, api_key=byok_key, fault=fault,
+        before_attempt=before_attempt)
+    try:
+        first_event = next(stream_gen)
+    except StopIteration:
+        if concurrency_held:
+            demo.release_concurrency()
+        ledger.release(request_id, detail="empty stream",
+                       attempts=outcome.attempts)
+        raise GatewayError(502, "provider returned an empty stream",
+                           "provider_error", "provider_error") from None
+    except routing.RoutingError as routing_error:
+        if billing_mode == "demo" and not degraded_reason and \
+                routing_error.outcome.all_unavailable:
+            degraded_reason = "quota_exhausted"
+            if concurrency_held:
+                demo.release_concurrency()
+                concurrency_held = False
+            live_attempts = list(routing_error.outcome.attempts)
+            outcome = routing.Outcome()
+            stream_gen = routing.stream(
+                (SIMULATOR_ROUTE,), req, output_cap, outcome, fault=fault)
+            try:
+                first_event = next(stream_gen)
+            except (StopIteration, routing.RoutingError):
+                ledger.release(request_id, detail="empty stream",
+                               attempts=live_attempts + outcome.attempts)
+                raise GatewayError(
+                    502, "provider returned an empty stream",
+                    "provider_error", "provider_error") from None
+            outcome.attempts = live_attempts + outcome.attempts
+        else:
+            if concurrency_held:
+                demo.release_concurrency()
+            ledger.release(request_id, detail=routing_error.error.kind,
+                           attempts=routing_error.outcome.attempts)
+            raise _gateway_error(routing_error.error) from None
 
-    async def event_stream():
+    completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
+    created = int(time.time())
+    served_model = outcome.served_model
+    headers = {**response_headers(outcome), "Cache-Control": "no-cache",
+               "X-Accel-Buffering": "no"}
+
+    def event_stream():
         def chunk(delta: dict, finish=None, usage=None) -> str:
             payload = {"id": completion_id, "object": "chat.completion.chunk",
-                       "created": created, "model": alias.primary.model,
+                       "created": created, "model": served_model,
                        "choices": [{"index": 0, "delta": delta,
                                     "finish_reason": finish}]}
             if usage is not None:
                 payload["usage"] = usage
             return f"data: {json.dumps(payload)}\n\n"
 
-        sent = 0
         sent_text = ""
-        aborted = False
+        finish_reason = "stop"
+        prompt_tokens = prompt
+        completion_tokens: int | None = None
+        settled = False
 
-        def abort_error() -> str:
-            error = {"error": {"message": "simulator stream aborted",
-                               "type": "provider_error",
-                               "code": "stream_aborted", "param": None,
-                               "request_id": request.state.request_id}}
-            return f"data: {json.dumps(error)}\n\n"
+        def settle_once(outcome_label: str) -> None:
+            nonlocal settled
+            if settled:
+                return
+            settled = True
+            tokens = completion_tokens
+            if tokens is None:
+                tokens = simulator.count_tokens(sent_text) if sent_text else 0
+            ledger.settle(
+                request_id, tokens,
+                settle_amount(served_model, prompt_tokens, tokens),
+                outcome=outcome_label, attempts=outcome.attempts,
+                served_provider=outcome.served_provider,
+                served_model=served_model, prompt_tokens=prompt_tokens)
 
-        yield chunk({"role": "assistant", "content": ""})
-        if result["tool_calls"]:
-            for index, call in enumerate(result["tool_calls"]):
-                yield chunk({"tool_calls": [{
-                    "index": index, "id": call["id"], "type": "function",
-                    "function": {"name": call["function"]["name"],
-                                 "arguments": ""}}]})
-                arguments = call["function"]["arguments"]
-                for start in range(0, len(arguments), 12):
-                    sent += 1
-                    if fault == "abort_after_2" and sent > 2:
-                        aborted = True
-                        yield abort_error()
-                        break
-                    piece = arguments[start:start + 12]
-                    sent_text += piece
-                    yield chunk({"tool_calls": [{
-                        "index": index, "function": {"arguments": piece}}]})
-                if aborted:
-                    break
-        else:
-            words = (result["content"] or "").split(" ")
-            for i, word in enumerate(words):
-                sent += 1
-                if fault == "abort_after_2" and sent > 2:
-                    aborted = True
-                    yield abort_error()
-                    break
-                piece = word if i == 0 else " " + word
-                sent_text += piece
-                yield chunk({"content": piece})
-                await asyncio.sleep(0)
-
-        if request_id:
-            # Partial output settles once, for what was actually sent.
-            partial = simulator.count_tokens(sent_text) if sent_text else 0
-            settled_tokens = partial if aborted else completion
-            actual = ledger.price(alias.primary.model, prompt, settled_tokens)
-            ledger.settle(request_id, settled_tokens, actual,
-                          outcome="aborted" if aborted else "ok")
-        if aborted:
+        try:
+            yield chunk({"role": "assistant", "content": ""})
+            events = _chain_first(first_event, stream_gen)
+            for event in events:
+                if event.prompt_tokens is not None:
+                    prompt_tokens = event.prompt_tokens
+                if event.completion_tokens is not None:
+                    completion_tokens = event.completion_tokens
+                if event.finish_reason:
+                    finish_reason = event.finish_reason
+                if event.tool_calls:
+                    for call in event.tool_calls:
+                        arguments = (call.get("function") or {}).get(
+                            "arguments") or ""
+                        sent_text += arguments
+                    yield chunk({"tool_calls": event.tool_calls})
+                elif event.content:
+                    sent_text += event.content
+                    yield chunk({"content": event.content})
+        except providers.ProviderError as error:
+            # Past the commit point. One in-band error, partial usage
+            # settles once, output already sent is not replayed.
+            settle_once("aborted")
+            body = {"error": {"message": error.message,
+                              "type": "provider_error",
+                              "code": "stream_aborted", "param": None,
+                              "request_id": request.state.request_id}}
+            yield f"data: {json.dumps(body)}\n\n"
             return
-        final_usage = usage_block(prompt, completion) if include_usage else None
-        yield chunk({}, finish=result["finish_reason"], usage=final_usage)
+        except GeneratorExit:
+            # Client disconnected. Closing the routing generator closes
+            # the upstream call, then partial usage settles once.
+            stream_gen.close()
+            settle_once("cancelled")
+            raise
+        finally:
+            if concurrency_held:
+                demo.release_concurrency()
+        settle_once("ok")
+        include_usage = bool(req.stream_options
+                             and req.stream_options.include_usage)
+        tokens = completion_tokens
+        if tokens is None:
+            tokens = simulator.count_tokens(sent_text) if sent_text else 0
+        final_usage = usage_block(prompt_tokens, tokens) \
+            if include_usage else None
+        yield chunk({}, finish=finish_reason, usage=final_usage)
         yield "data: [DONE]\n\n"
 
-    headers = {**served_headers(alias), "Cache-Control": "no-cache",
-               "X-Accel-Buffering": "no"}
     return StreamingResponse(event_stream(), media_type="text/event-stream",
                              headers=headers)
+
+
+def _chain_first(first, rest):
+    yield first
+    yield from rest
+
 
 
 @app.post("/v1/embeddings")
@@ -337,7 +631,7 @@ def embeddings(req: EmbeddingRequest, request: Request):
         amount = ledger.price(alias.primary.model, tokens, 0)
         request_id = ledger.reserve(auth, alias.name, alias.primary.provider,
                                     alias.primary.model, amount, None, digest,
-                                    tokens)
+                                    tokens, billing_mode="simulator")
 
     def encode(vector: list[float]):
         if req.encoding_format == "base64":
@@ -463,3 +757,12 @@ def admin_rotate_key(key_id: str, request: Request):
         session.commit()
     full_key, record = security.issue_key(tenant_id, **settings)
     return {"api_key": full_key, "key": security.key_view(record)}
+
+
+@app.post("/admin/demo/kill-switch")
+def admin_demo_kill_switch(body: KillSwitchUpdate, request: Request):
+    """Stop or restart owner-funded demo calls. Simulator and visitor
+    keys keep working either way."""
+    security.check_admin(request.headers.get("authorization"))
+    demo.set_kill_switch(body.enabled)
+    return {"kill_switch": demo.kill_switch_on()}
