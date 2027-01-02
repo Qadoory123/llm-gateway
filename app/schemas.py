@@ -99,3 +99,7 @@ class KeyCreate(Strict):
 
 class KillSwitchUpdate(Strict):
     enabled: bool
+
+
+class CachePurge(Strict):
+    tenant_id: str | None = None

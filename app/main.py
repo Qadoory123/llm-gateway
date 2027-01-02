@@ -23,15 +23,16 @@ from datetime import datetime
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
 
-from . import demo, ledger, providers, ratelimit, routing, security, simulator
+from . import cache, demo, demo_page, ledger, providers, ratelimit, routing, security, simulator
 from .config import ALIASES, SIMULATOR_ROUTE, Alias
 from .db import ApiKey, Tenant, get_session
 from .errors import GatewayError, error_body, gateway_error_handler, invalid
 from .schemas import (
     BudgetUpdate,
+    CachePurge,
     ChatRequest,
     EmbeddingRequest,
     KeyCreate,
@@ -41,7 +42,7 @@ from .schemas import (
 
 logger = logging.getLogger("gateway")
 
-app = FastAPI(title="LLM Gateway", version="0.3.0")
+app = FastAPI(title="LLM Gateway", version="0.4.0")
 app.add_exception_handler(GatewayError, gateway_error_handler)
 
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -197,6 +198,13 @@ def apply_rate_limits(request: Request, auth: security.AuthContext | None,
                                anon_rpm or None, None, estimated_tokens)
 
 
+@app.get("/", response_class=HTMLResponse)
+def index():
+    """A small page for whoever opens the demo URL. The API is the
+    product; this just proves it answers and shows the demo budget."""
+    return HTMLResponse(demo_page.render())
+
+
 @app.get("/healthz")
 def healthz():
     return {"status": "ok"}
@@ -230,6 +238,7 @@ def demo_status():
         "breakers": routing.breaker_states(),
         "quota_reset_hint": routing.quota_reset_hint(),
         "fallback": "simulator, labelled in the x-gateway-degraded header",
+        "cache": cache.stats(),
     }
 
 
@@ -378,6 +387,49 @@ def _chat(req: ChatRequest, request: Request, alias: Alias,
 
     apply_rate_limits(request, auth, prompt + output_cap, billing_mode)
 
+    # Exact cache. A hit spends no provider quota and charges nothing,
+    # so it is checked before reserving budget or counting a demo
+    # call. Degraded demo traffic is not served from cache: when live
+    # calls are off, the simulator answers and says why, rather than
+    # replaying an older real answer under a degraded label.
+    cache_scope = cache.scope_for(auth.tenant.id if auth else None,
+                                  billing_mode)
+    use_cache = (not req.stream and not degraded_reason
+                 and cache.cacheable(req, billing_mode))
+    if use_cache:
+        cache.shadow_lookup(req, alias, cache_scope)
+        cached = cache.lookup(req, alias, cache_scope)
+        if cached is not None:
+            if auth is not None:
+                hit_id = ledger.reserve(
+                    auth, alias.name,
+                    (cached.get("gateway") or {}).get("provider", ""),
+                    cached.get("model", ""), 0, idempotency_key, digest,
+                    prompt, billing_mode=billing_mode)
+            else:
+                hit_id = ledger.start_anonymous(alias.name, billing_mode,
+                                                digest, prompt)
+            body = {**cached,
+                    "id": "chatcmpl-" + uuid.uuid4().hex[:24],
+                    "created": int(time.time()),
+                    "gateway": {**(cached.get("gateway") or {}),
+                                "billing_mode": billing_mode,
+                                "degraded": None,
+                                "cache": "exact"}}
+            ledger.settle(
+                hit_id,
+                int((cached.get("usage") or {}).get("completion_tokens", 0)),
+                0, response=body, attempts=[],
+                served_provider=body["gateway"].get("provider", ""),
+                served_model=cached.get("model", ""),
+                prompt_tokens=prompt)
+            return JSONResponse(body, headers={
+                "x-gateway-provider": body["gateway"].get("provider", ""),
+                "x-gateway-served-model": cached.get("model", ""),
+                "x-gateway-billing-mode": billing_mode,
+                "x-gateway-attempts": "0",
+                "x-gateway-cache": "exact"})
+
     if auth is not None:
         if billing_mode == "byok":
             worst_case = 0
@@ -471,7 +523,12 @@ def _chat(req: ChatRequest, request: Request, alias: Alias,
             served_provider=outcome.served_provider,
             served_model=result.served_model,
             prompt_tokens=result.prompt_tokens)
-        return JSONResponse(body, headers=response_headers(outcome))
+        headers = response_headers(outcome)
+        if use_cache and not degraded_reason:
+            cache.store(req, alias, cache_scope, body,
+                        outcome.served_provider, result.served_model)
+            headers["x-gateway-cache"] = "miss"
+        return JSONResponse(body, headers=headers)
 
     # Streaming. Pull the first event before sending headers, so
     # failover can still happen and the served provider is known.
@@ -766,3 +823,21 @@ def admin_demo_kill_switch(body: KillSwitchUpdate, request: Request):
     security.check_admin(request.headers.get("authorization"))
     demo.set_kill_switch(body.enabled)
     return {"kill_switch": demo.kill_switch_on()}
+
+
+@app.get("/admin/cache/stats")
+def admin_cache_stats(request: Request):
+    security.check_admin(request.headers.get("authorization"))
+    return cache.stats()
+
+
+@app.post("/admin/cache/purge")
+def admin_cache_purge(body: CachePurge, request: Request):
+    """Drop cached answers for one tenant, or the public scopes when
+    no tenant is named. Entries also expire on their own and stop
+    matching when the cache policy version moves."""
+    security.check_admin(request.headers.get("authorization"))
+    if body.tenant_id:
+        return {"purged": cache.purge_scope(f"tenant:{body.tenant_id}")}
+    return {"purged": cache.purge_scope("public:demo")
+            + cache.purge_scope("public:simulator")}
