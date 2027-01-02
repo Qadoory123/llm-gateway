@@ -1,0 +1,46 @@
+{"category": "paraphrase", "label": 1, "a": "Summarise this article in two sentences.", "b": "Give me a two sentence summary of this article."}
+{"category": "paraphrase", "label": 1, "a": "What is the capital of France?", "b": "Name France's capital city."}
+{"category": "paraphrase", "label": 1, "a": "Explain recursion to a beginner.", "b": "Teach a beginner what recursion is."}
+{"category": "paraphrase", "label": 1, "a": "Write a haiku about autumn leaves.", "b": "Compose an autumn leaves haiku."}
+{"category": "paraphrase", "label": 1, "a": "How do I reset my password?", "b": "What are the steps to reset my password?"}
+{"category": "paraphrase", "label": 1, "a": "Translate 'good morning' into Spanish.", "b": "How do you say good morning in Spanish?"}
+{"category": "paraphrase", "label": 1, "a": "List three benefits of regular exercise.", "b": "Name three advantages of exercising regularly."}
+{"category": "paraphrase", "label": 1, "a": "What year did the Berlin Wall fall?", "b": "In which year did the Berlin Wall come down?"}
+{"category": "paraphrase", "label": 1, "a": "Give me a recipe for banana bread.", "b": "Share a banana bread recipe."}
+{"category": "paraphrase", "label": 1, "a": "How many minutes are in a day?", "b": "A day contains how many minutes?"}
+{"category": "paraphrase", "label": 1, "a": "Explain the difference between a virus and a bacterium.", "b": "How do viruses and bacteria differ?"}
+{"category": "paraphrase", "label": 1, "a": "Write a polite email asking for a deadline extension.", "b": "Draft a courteous email requesting more time before a deadline."}
+{"category": "negation", "label": 0, "a": "Is this medicine safe during pregnancy?", "b": "Is this medicine unsafe during pregnancy?"}
+{"category": "negation", "label": 0, "a": "Can I take ibuprofen on an empty stomach?", "b": "Can I not take ibuprofen on an empty stomach?"}
+{"category": "negation", "label": 0, "a": "Should I enable two factor authentication?", "b": "Should I disable two factor authentication?"}
+{"category": "negation", "label": 0, "a": "Is the museum open on Mondays?", "b": "Is the museum closed on Mondays?"}
+{"category": "negation", "label": 0, "a": "Did the company make a profit last year?", "b": "Did the company not make a profit last year?"}
+{"category": "negation", "label": 0, "a": "Is it legal to park here overnight?", "b": "Is it illegal to park here overnight?"}
+{"category": "number", "label": 0, "a": "Book a table for 2 people at 7pm.", "b": "Book a table for 4 people at 7pm."}
+{"category": "number", "label": 0, "a": "What is 15 percent of 200?", "b": "What is 15 percent of 2000?"}
+{"category": "number", "label": 0, "a": "Summarise this in 50 words.", "b": "Summarise this in 500 words."}
+{"category": "number", "label": 0, "a": "My flight leaves at 6:30, when should I arrive?", "b": "My flight leaves at 16:30, when should I arrive?"}
+{"category": "number", "label": 0, "a": "Convert 10 kilometres to miles.", "b": "Convert 100 kilometres to miles."}
+{"category": "number", "label": 0, "a": "How much is a 20 percent tip on 45 dollars?", "b": "How much is a 20 percent tip on 450 dollars?"}
+{"category": "date", "label": 0, "a": "What happened on 4 July 1776?", "b": "What happened on 4 July 1876?"}
+{"category": "date", "label": 0, "a": "Book a room for 12 March.", "b": "Book a room for 12 April."}
+{"category": "date", "label": 0, "a": "Is the shop open on Christmas Day?", "b": "Is the shop open on New Year's Day?"}
+{"category": "date", "label": 0, "a": "When does the course start, in January or February?", "b": "When does the course end, in January or February?"}
+{"category": "date", "label": 0, "a": "What is the weather forecast for tomorrow?", "b": "What was the weather yesterday?"}
+{"category": "date", "label": 0, "a": "Remind me about the meeting on Friday.", "b": "Remind me about the meeting on Monday."}
+{"category": "entity", "label": 0, "a": "Who wrote Hamlet?", "b": "Who wrote Macbeth?"}
+{"category": "entity", "label": 0, "a": "What is the capital of Australia?", "b": "What is the capital of Austria?"}
+{"category": "entity", "label": 0, "a": "Flights from New York to Florida", "b": "Flights from Florida to New York"}
+{"category": "entity", "label": 0, "a": "How tall is the Eiffel Tower?", "b": "How tall is the Leaning Tower of Pisa?"}
+{"category": "entity", "label": 0, "a": "Who painted the Mona Lisa?", "b": "Who sculpted the statue of David?"}
+{"category": "entity", "label": 0, "a": "What currency does Japan use?", "b": "What currency does South Korea use?"}
+{"category": "entity", "label": 0, "a": "Explain photosynthesis in plants.", "b": "Explain respiration in animals."}
+{"category": "entity", "label": 0, "a": "Who is the CEO of Apple?", "b": "Who is the CEO of Microsoft?"}
+{"category": "task_swap", "label": 0, "a": "Summarise this paragraph.", "b": "Translate this paragraph."}
+{"category": "task_swap", "label": 0, "a": "Write a poem about the sea.", "b": "Write an essay about the sea."}
+{"category": "task_swap", "label": 0, "a": "List the ingredients for pancakes.", "b": "List the steps for making pancakes."}
+{"category": "task_swap", "label": 0, "a": "Explain why the sky is blue.", "b": "Explain why the sea is blue."}
+{"category": "task_swap", "label": 0, "a": "Give me the pros of remote work.", "b": "Give me the cons of remote work."}
+{"category": "task_swap", "label": 0, "a": "How do I install Python on Windows?", "b": "How do I uninstall Python on Windows?"}
+{"category": "task_swap", "label": 0, "a": "Write code to sort a list in ascending order.", "b": "Write code to sort a list in descending order."}
+{"category": "task_swap", "label": 0, "a": "What are the causes of the French Revolution?", "b": "What were the effects of the French Revolution?"}

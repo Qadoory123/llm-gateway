@@ -1,0 +1,17 @@
+{
+  "setup": "in-process ASGI, simulator route, SQLite, 200 misses and 200 exact hits after warm-up",
+  "miss": {
+    "p50_ms": 6.401,
+    "p95_ms": 9.815,
+    "p99_ms": 50.638,
+    "mean_ms": 7.265
+  },
+  "exact_hit": {
+    "p50_ms": 5.269,
+    "p95_ms": 6.248,
+    "p99_ms": 7.996,
+    "mean_ms": 5.347
+  },
+  "provider_calls_per_hit": 0,
+  "demo_budget_saved_per_hit": "1 live call"
+}
