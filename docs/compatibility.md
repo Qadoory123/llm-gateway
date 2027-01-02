@@ -6,6 +6,7 @@ up at the gateway rather than inside a provider.
 
 | Endpoint | Notes |
 | --- | --- |
+| `GET /` | Small demo page, not part of the OpenAI surface |
 | `POST /v1/chat/completions` | Streaming and non-streaming |
 | `POST /v1/embeddings` | Float and base64 encodings |
 | `GET /v1/models` | Includes the capability matrix per alias |
