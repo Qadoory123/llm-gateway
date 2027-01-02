@@ -9,8 +9,14 @@ It serves a deterministic simulator by default, which needs no key and
 no quota, so the whole API can be tested in CI. On top of that there
 is a demo alias that can call real free providers inside a hard daily
 budget, and a visitor can bring their own provider key for one
-request. Caching and guardrails are not built yet, and nothing here
-claims otherwise.
+request. Repeat requests can be served from an exact cache. Semantic
+caching only logs what it would have done, for reasons measured
+below. Guardrails are not built yet.
+
+Live demo: [llm-gateway-3ru5.onrender.com](https://llm-gateway-3ru5.onrender.com).
+It runs on a free instance that spins down when idle, so the first
+visit after a break can take about a minute. The page there can call
+the simulator and the demo alias and shows which provider answered.
 
 ## What works
 
@@ -72,9 +78,34 @@ Raw output is in `results/routing_demo.json`.
 Real provider latency is barely measured so far. Three short Groq
 calls with `openai/gpt-oss-20b` took a median of 752 ms end to end
 from my machine, process start included. That is a sanity check, not
-a benchmark. Workers AI and OpenRouter are not measured yet because I
-have no keys for them yet. Raw output is in
+a benchmark. The live demo has answered from Workers AI
+(`@cf/meta/llama-3.1-8b-instruct-fp8-fast`), which is the only live
+provider configured there, but its latency is not measured yet.
+OpenRouter is not configured on the demo. Raw output is in
 `results/provider_latency.json`.
+
+## Caching
+
+Repeat non-streaming requests can be served from an exact cache in
+the database. The key covers the tenant scope, alias, messages,
+tools, response format and sampling settings, so one tenant never
+reads another tenant's answer. Visitor-key calls, tool calls,
+streams and prompts that look like they carry a secret are never
+cached. A hit spends no provider quota and charges nothing, which
+means a repeat demo prompt does not eat the daily budget. Locally, a
+miss took a median of 6.401 ms of gateway processing and an exact
+hit 5.269 ms, measured with `scripts/measure_cache.py`. The provider
+call that does not happen is the real saving.
+
+Semantic caching does not serve answers. It can log would-hit
+decisions in shadow mode, and I measured why serving stays off. On
+2,000 held-out PAWS-Wiki pairs with bge-small embeddings, even a
+0.999 similarity threshold gave a 1.01% false-hit rate, above the 1%
+ceiling I set beforehand, while only 4.2% of paraphrases would have
+hit. At 0.92 the validation false-hit rate was 95.8%, because those
+pairs are long near-duplicates. The sweep and intervals are in
+`results/cache_eval.json`, and [docs/caching.md](docs/caching.md)
+explains the setup.
 
 ## Keys, budgets and rate limits
 
@@ -137,8 +168,7 @@ curl localhost:8000/v1/chat/completions \
 `demo-fast` answers from the simulator until provider keys are set in
 the environment. See `.env.example` for the variables and
 [docs/deployment.md](docs/deployment.md) for the free-tier deployment
-setup. The demo is not deployed yet. The Blueprint in `render.yaml`
-is ready, and the accounts it needs are listed in the deployment doc.
+setup the live demo uses.
 
 The OpenAI Python SDK works by pointing `base_url` at
 `http://localhost:8000/v1`.
@@ -167,6 +197,7 @@ with the default pepper.
 pytest -q
 ruff check app tests scripts
 python scripts/abuse_check.py
+python scripts/measure_cache.py
 ```
 
 ## Limitations
@@ -179,7 +210,11 @@ not. The budget check is serialised inside one process; several
 processes on Postgres would need a tenant row lock as well. The demo
 budget has the same shape, one process counting in the database.
 Auth defaults to off for the demo, so do not expose a deployment
-publicly without setting real secrets. Free provider limits change,
+publicly without setting real secrets. The exact cache stores
+response bodies for cacheable prompts, which is why sensitive-looking
+prompts are skipped, but that check is pattern matching, not a
+guarantee. Semantic lookup is shadow only and its hashing fallback
+embedder is a lexical signal, not the evaluated model. Free provider limits change,
 and the demo caps are settings chosen to sit inside them, not a
 guarantee about any provider.
 
