@@ -154,6 +154,54 @@ class DemoVisitor(Base):
     requests: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class CacheEntry(Base):
+    """One exact-cache entry. The response body is stored, so entries
+    are only written for requests that pass the cache policy in
+    app/cache.py: no visitor keys, no tools, no detected secrets or
+    personal data, and a pinned sampling setup. The embedding is for
+    shadow semantic lookup and is stored as JSON floats so the same
+    schema works on SQLite and Postgres. On Postgres with pgvector
+    available this column is the one to swap for a vector column."""
+
+    __tablename__ = "cache_entries"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(80), index=True)
+    alias: Mapped[str] = mapped_column(String(80), index=True)
+    policy_version: Mapped[int] = mapped_column(Integer, default=1)
+    context_hash: Mapped[str] = mapped_column(String(64), default="")
+    embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedder: Mapped[str] = mapped_column(String(80), default="")
+    response_json: Mapped[str] = mapped_column(Text)
+    served_provider: Mapped[str] = mapped_column(String(80), default="")
+    served_model: Mapped[str] = mapped_column(String(120), default="")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+
+
+class SemanticShadow(Base):
+    """A semantic lookup decision that was logged, not served.
+
+    No prompt text is stored, only the similarity of the nearest
+    entry in the same scope and whether it would have been served at
+    the configured threshold."""
+
+    __tablename__ = "semantic_shadow"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(80), index=True)
+    alias: Mapped[str] = mapped_column(String(80), index=True)
+    similarity: Mapped[float] = mapped_column(default=0.0)
+    threshold: Mapped[float] = mapped_column(default=0.0)
+    would_hit: Mapped[bool] = mapped_column(Boolean, default=False)
+    embedder: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class GatewaySetting(Base):
     __tablename__ = "gateway_settings"
 
@@ -167,8 +215,22 @@ _engine_url = None
 _Session = None
 
 
+def normalise_database_url(url: str) -> str:
+    """Accept a Postgres connection string as providers hand it out.
+
+    Neon and friends give postgresql:// URLs. SQLAlchemy reads that
+    scheme as the psycopg2 dialect, which is not installed, so the
+    scheme is rewritten to the psycopg 3 driver that is. Anything
+    already naming a driver is left alone."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
 def database_url() -> str:
-    return os.environ.get("DATABASE_URL", "sqlite:///./gateway.db")
+    return normalise_database_url(
+        os.environ.get("DATABASE_URL", "sqlite:///./gateway.db"))
 
 
 def get_session():

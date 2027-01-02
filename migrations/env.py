@@ -4,7 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.db import Base
+from app.db import Base, normalise_database_url
 
 config = context.config
 if config.config_file_name is not None:
@@ -14,7 +14,8 @@ target_metadata = Base.metadata
 
 
 def database_url() -> str:
-    return os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url"))
+    return normalise_database_url(
+        os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url")))
 
 
 def run_migrations_offline() -> None:

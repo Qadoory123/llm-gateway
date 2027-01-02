@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.3.0"
-description = "OpenAI-compatible LLM gateway with a simulator, free provider routing and demo budgets"
+version = "0.4.0"
+description = "OpenAI-compatible LLM gateway with a simulator, free provider routing, demo budgets and caching"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",
@@ -19,6 +19,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Local embeddings for semantic shadow lookup. Optional so the base
+# install and the free demo instance stay small; without it a hashing
+# embedder is used and labelled as such.
+semantic = [
+    "fastembed>=0.4,<1",
+]
+# Only needed to rerun the cache evaluation in scripts/.
+eval = [
+    "fastembed>=0.4,<1",
+    "pyarrow>=17,<22",
+]
 dev = [
     "pytest>=8,<9",
     "httpx>=0.27,<1",
