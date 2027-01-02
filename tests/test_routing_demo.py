@@ -21,6 +21,13 @@ DEMO_BODY = {"model": "demo-fast",
              "messages": [{"role": "user", "content": "hello"}]}
 
 
+def demo_body(i):
+    # A different prompt each time, so the exact cache does not absorb
+    # repeats that are meant to reach a provider.
+    return {"model": "demo-fast",
+            "messages": [{"role": "user", "content": f"hello {i}"}]}
+
+
 class FakeProviders:
     """Scripted provider behaviour, keyed by provider name.
 
@@ -151,8 +158,8 @@ def test_demo_daily_budget_is_a_hard_cap(client, fake, live_env, monkeypatch):
     monkeypatch.setenv("GATEWAY_DEMO_DAILY_OPENROUTER", "0")
     monkeypatch.setenv("GATEWAY_DEMO_VISITOR_DAILY", "100")
     degraded = 0
-    for _ in range(10):
-        response = client.post("/v1/chat/completions", json=DEMO_BODY)
+    for i in range(10):
+        response = client.post("/v1/chat/completions", json=demo_body(i))
         assert response.status_code == 200
         if response.headers.get("x-gateway-degraded"):
             degraded += 1
@@ -165,8 +172,8 @@ def test_demo_daily_budget_is_a_hard_cap(client, fake, live_env, monkeypatch):
 
 def test_visitor_daily_cap(client, fake, live_env, monkeypatch):
     monkeypatch.setenv("GATEWAY_DEMO_VISITOR_DAILY", "2")
-    for _ in range(5):
-        client.post("/v1/chat/completions", json=DEMO_BODY)
+    for i in range(5):
+        client.post("/v1/chat/completions", json=demo_body(i))
     assert len(fake.live_calls()) == 2
 
 
@@ -220,8 +227,8 @@ def test_circuit_breaker_opens_after_repeated_failures(
     monkeypatch.setenv("GATEWAY_BREAKER_THRESHOLD", "2")
     monkeypatch.setenv("GATEWAY_DEMO_VISITOR_DAILY", "100")
     fake.script = {"workers_ai": [500], "groq": ["ok"]}
-    for _ in range(3):
-        response = client.post("/v1/chat/completions", json=DEMO_BODY)
+    for i in range(3):
+        response = client.post("/v1/chat/completions", json=demo_body(i))
         assert response.headers["x-gateway-provider"] == "groq"
     # Third request skips the broken route instead of probing it.
     assert len(fake.live_calls("workers_ai")) == 2
