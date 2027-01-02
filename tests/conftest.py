@@ -21,10 +21,13 @@ def fresh_state(tmp_path, monkeypatch):
     monkeypatch.delenv("REDIS_URL", raising=False)
     for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY",
                  "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
-                 "TURNSTILE_SECRET_KEY", "TURNSTILE_SECRET",
+                 "TURNSTILE_SECRET_KEY", "TURNSTILE_SECRET", "TURNSTILE_SITE_KEY",
+                 "GATEWAY_SEMANTIC_CACHE", "GATEWAY_EMBEDDER",
                  "GATEWAY_DEMO_KILL_SWITCH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GATEWAY_RETRY_BACKOFF_MS", "0")
+    # Tests must not download an embedding model.
+    monkeypatch.setenv("GATEWAY_EMBEDDER", "hashing")
     reset_engine()
     ratelimit.reset_local()
     routing.reset_state()
